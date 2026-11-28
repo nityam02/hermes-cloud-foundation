@@ -42,8 +42,8 @@ whose Host header is not loopback are refused. It never accepts passwords, acces
 What you connect is remembered in .hermes/ui/connection.json (names and IDs only, no credentials).
 
 Discovery, assessment and planning are read-only. The page changes a cloud only when you ask on it:
-it creates, updates or deletes the CloudFormation stack that holds the read-only role
-(hermes-discovery-role), and turns on the Google Cloud APIs Hermes uses. Deploying and migrating from
+it creates, updates or deletes the read-only IAM role HermesDiscoveryReadOnly (direct IAM calls), and
+turns on the Google Cloud APIs Hermes uses. Deploying and migrating from
 the UI are designed (ADR 0016) but not implemented.
 
 You can also open existing documents: --inventory, --assessment and --plan.`,
@@ -139,31 +139,31 @@ func uiActions(app *App) uiserver.Actions {
 	aws := connect.DefaultAWSDeps()
 	gcp := connect.DefaultGCPDeps()
 	runs := filepath.Join(".hermes", "ui", "runs")
-	const poll = 3 * time.Second
+	const poll = 3 * time.Second // Google operations
 	return uiserver.Actions{
 		AWSProfiles: connect.AWSProfiles,
 		AWSCLI:      connect.FindAWSCLI,
 		AWSIdentity: aws.Identity,
 		AWSSignIn:   connect.AWSSignIn,
 		AWSFindRole: connect.FindRole,
-		AWSEnsureRole: func(ctx context.Context, req connect.RoleRequest, p connect.Progress) (connect.RoleStack, error) {
-			api, err := connect.NewRoleStackAPI(ctx, req.Profile, req.Region)
+		AWSEnsureRole: func(ctx context.Context, req connect.RoleRequest, p connect.Progress) (connect.Role, error) {
+			api, err := connect.NewRoleAPI(ctx, req.Profile, req.Region)
 			if err != nil {
-				return connect.RoleStack{}, err
+				return connect.Role{}, err
 			}
-			st, err := connect.EnsureRole(ctx, api, req, p, poll)
+			role, err := connect.EnsureRole(ctx, api, req, p)
 			if err != nil {
-				return connect.RoleStack{}, err
+				return connect.Role{}, err
 			}
-			use := connect.AWSRequest{Profile: req.Profile, Region: req.Region, RoleARN: st.RoleARN, ExternalID: st.ExternalID}
-			return st, connect.WaitUsable(ctx, use, p, connect.AssumeRole, 12, 5*time.Second)
+			use := connect.AWSRequest{Profile: req.Profile, Region: req.Region, RoleARN: role.RoleARN, ExternalID: role.ExternalID}
+			return role, connect.WaitUsable(ctx, use, p, connect.AssumeRole, 12, 5*time.Second)
 		},
 		AWSRemoveRole: func(ctx context.Context, profile, region string, p connect.Progress) error {
-			api, err := connect.NewRoleStackAPI(ctx, profile, region)
+			api, err := connect.NewRoleAPI(ctx, profile, region)
 			if err != nil {
 				return err
 			}
-			return connect.RemoveRole(ctx, api, p, poll)
+			return connect.RemoveRole(ctx, api, p)
 		},
 		CheckAWS: func(ctx context.Context, r connect.AWSRequest) connect.Result { return connect.CheckAWS(ctx, aws, r) },
 

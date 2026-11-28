@@ -23,21 +23,25 @@ in as each side connects. Both sides can run at the same time.
    AWS CLI's own browser sign-in (`aws login`, or `aws sso login` for IAM Identity Center profiles); a
    new profile name creates the profile first. If no tab opens, the page shows the sign-in link (and
    the device code, for SSO). The root user is refused: AWS never lets root assume a role.
-2. **Read-only role.** *Create the role* creates one CloudFormation stack, `hermes-discovery-role`,
-   with your sign-in. It holds the role `HermesDiscoveryReadOnly`, which can only list and describe,
-   trusts only you, and needs an external ID Hermes generates. If the stack already exists, Hermes uses
-   it, and offers to point it at your sign-in or update its permissions. *Manage* lets you update or
-   remove it (removing asks first). *Create it yourself instead* keeps the template, console and
-   command path for people who cannot create IAM roles.
+2. **Read-only role.** *Create the role* creates the IAM role `HermesDiscoveryReadOnly` with your
+   sign-in, using direct IAM calls. The role can only list and describe, trusts only you, and needs an
+   external ID that Hermes generates. If the role already exists (for example from the CloudFormation
+   template), Hermes reads its external ID back from the trust policy and uses it. It also offers to
+   point the role at your sign-in, or to update its permissions when they are older than this
+   version. *Manage* lets you update or remove it; removing asks first. *Create it yourself instead*
+   keeps the template, console and command path for people who cannot create IAM roles. If your
+   sign-in may not manage the role, the page shows the exact policy an administrator can attach. That
+   policy covers only that one role.
 3. **Check access.** Runs by itself once the role is ready: it assumes the role, reads one region and
    lists any read calls that were denied.
 
 **To Google Cloud**
 
 1. **Sign in.** Hermes signs in through the Google Cloud CLI
-   (`gcloud auth application-default login`). If the CLI is missing and Homebrew is installed,
-   *Install the Google Cloud CLI* runs `brew install --cask gcloud-cli`; otherwise the page links to
-   Google's installer. The page shows the account you signed in with.
+   (`gcloud auth application-default login`). If the CLI is missing, *Install the Google Cloud CLI*
+   downloads Google's official archive (about 55 MB) from dl.google.com into `~/google-cloud-sdk`. It
+   brings its own Python, needs no package manager and changes nothing else on the machine. On other
+   platforms the page links to Google's installer. The page shows the account you signed in with.
 2. **Project.** Pick a project from the list your account can see (or type its ID if listing is not
    allowed), and a region for new resources.
 3. **Ready to deploy.** Runs by itself after you pick the project: project, billing, required APIs and
@@ -58,11 +62,15 @@ Everything is read-only except these, and each runs only when you press its butt
 
 | Button | Change |
 |---|---|
-| Create the role, Update permissions, Trust my sign-in instead, Repair the role | creates or updates the CloudFormation stack `hermes-discovery-role` (one IAM role and its inline read-only policy) |
-| Remove the role (asks first) | deletes that stack |
+| Create the role, Update permissions, Trust my sign-in instead | creates the IAM role `HermesDiscoveryReadOnly`, or updates its trust policy or its inline read-only policy |
+| Remove the role (asks first) | deletes that role and its inline policy |
 | Turn on the APIs Hermes uses | enables the missing Google APIs on the chosen project (free by itself) |
 
-The stack calls use your own sign-in, not the read-only discovery client, and only ever name that stack.
+These IAM calls use your own sign-in, not the read-only discovery client, and only ever name that
+role. Hermes does not manage the role through CloudFormation. CloudFormation makes IAM changes with
+the caller's forwarded credentials, and on a real account IAM rejected forwarded `aws login`
+credentials ("The security token included in the request is invalid"). A role created by the
+template can still be used and updated; the stack then reports drift.
 
 ## What each page shows
 
@@ -117,8 +125,8 @@ A CLI built without `make ui-build` still works; `hermes ui` then serves a short
 | | |
 |---|---|
 | Connect AWS and Google Cloud with live checks | implemented. The AWS check was run against a real sandbox account (role assumed, 9 resources read, a missing permission reported). The Google path is tested against a fake Google API only, because no Google credentials were available |
-| Sign in from the page (`aws login`, `aws sso login`, `gcloud auth application-default login`), installing the Google Cloud CLI with Homebrew | implemented, **not tested against real cloud**: tested with fake CLIs, and the whole page was walked through against pretend clouds (`make ui-dev`) |
-| Create, update and remove the read-only role stack from the page; turn on Google APIs | implemented, **not tested against real cloud**: tested with a fake CloudFormation and a fake Google API |
+| Sign in from the page, install the Google Cloud CLI, pick a project, turn on Google APIs | **verified on real accounts** (2026-11-28, macOS on Apple silicon). The archive install, the Google sign-in through `gcloud`, the project check and enabling 8 APIs all worked. The AWS profile scan found the signed-in IAM user and flagged the root profiles. `aws sso login` was not tried, and the `aws login` button was not needed, because the session was still valid |
+| Find, update and remove the read-only role (direct IAM) | find and update **verified on a real account**: the external ID was read from a role made by the older template, its permissions were updated, and the check then read 22 resources in eu-north-1 with no denied calls. Create and remove were tested with a fake IAM only |
 | Discovery, assessment and plan from the page | implemented; discovery verified on a real sandbox, the job runner tested with fakes |
 | Deploy a new service from a form (spec, validation, rendered OpenTofu, plan) | designed, not implemented |
 | Apply, destroy and approvals from the page | designed, not implemented |

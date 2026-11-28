@@ -58,10 +58,18 @@ page now does these steps itself:
   print, and only for AWS and Google hosts. Hermes still never handles a password, key or token, and
   needs no OAuth client of its own. A Hermes-registered OAuth app was rejected: it would hold
   cloud-platform scope for every user and need Google verification, and AWS offers no equivalent.
-- **Role.** The role stack is created, updated or deleted with the operator's own sign-in, one button
-  each, through a CloudFormation client that only names `hermes-discovery-role`. Discovery still runs
-  through the read-only guard, as the role. This is the UI's first write to a cloud; it is explicit,
-  reversible from the same page, and the template path remains for operators without IAM rights.
+- **Role.** The role is created, updated or deleted with the operator's own sign-in, one button each,
+  through direct IAM calls that only name `HermesDiscoveryReadOnly`. Discovery still runs through the
+  read-only guard, as the role. This is the UI's first write to a cloud. It is explicit, it can be
+  undone from the same page, and the template path remains for operators without IAM rights. The
+  first version used a CloudFormation stack. On a real account the update failed with "The security
+  token included in the request is invalid": CloudFormation changes IAM with the caller's forwarded
+  credentials, and IAM refused forwarded `aws login` credentials. Direct IAM calls work, need no
+  region, and let Hermes read the external ID back from the trust policy. The template still
+  hides that value as `NoEcho` in stacks created before the fix.
+- **Google Cloud CLI.** Installing it with Homebrew compiled CMake and Python from source on macOS 14,
+  and had not finished after twenty minutes. The page now unpacks Google's official, self-contained
+  archive into `~/google-cloud-sdk` instead. That took under a minute on the same machine.
 - **Google APIs.** Enabling the missing APIs is one button (Service Usage `batchEnable`).
 - **Memory.** The connection (names and IDs, no credentials) is kept in `.hermes/ui/connection.json`,
   and jobs run in lanes (AWS, Google, discovery) so both sides can be set up at once; a reloaded page

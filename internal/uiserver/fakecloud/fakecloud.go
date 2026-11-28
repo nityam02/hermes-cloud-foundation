@@ -21,7 +21,7 @@ type World struct {
 	mu        sync.Mutex
 	signedIn  map[string]bool
 	newProfs  []string
-	role      *connect.RoleStack
+	role      *connect.Role
 	gcloud    bool
 	gcpSigned bool
 	apis      bool
@@ -96,7 +96,7 @@ func (w *World) Actions() uiserver.Actions {
 			p.Step("signin", "done", "Signed in.")
 			return nil
 		},
-		AWSFindRole: func(ctx context.Context, _, _ string) (*connect.RoleStack, error) {
+		AWSFindRole: func(ctx context.Context, _, _ string) (*connect.Role, error) {
 			_ = w.wait(ctx, 1)
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -106,15 +106,11 @@ func (w *World) Actions() uiserver.Actions {
 			cp := *w.role
 			return &cp, nil
 		},
-		AWSEnsureRole: func(ctx context.Context, req connect.RoleRequest, p connect.Progress) (connect.RoleStack, error) {
-			p.Step("find", "done", "No role yet. Hermes will create it.")
-			p.Step("create", "running", "Creating the read-only role. This usually takes under a minute.")
-			if err := w.wait(ctx, 3); err != nil {
-				return connect.RoleStack{}, err
-			}
-			p.Step("create", "running", "CloudFormation: create in progress.")
-			if err := w.wait(ctx, 3); err != nil {
-				return connect.RoleStack{}, err
+		AWSEnsureRole: func(ctx context.Context, req connect.RoleRequest, p connect.Progress) (connect.Role, error) {
+			p.Step("find", "done", "No role yet.")
+			p.Step("create", "running", "Creating HermesDiscoveryReadOnly with the read-only policy.")
+			if err := w.wait(ctx, 4); err != nil {
+				return connect.Role{}, err
 			}
 			p.Step("create", "done", "Created.")
 			p.Step("ready", "running", "Waiting for AWS to make the role usable.")
@@ -124,14 +120,14 @@ func (w *World) Actions() uiserver.Actions {
 			if len(ext) < 16 {
 				ext = connect.NewExternalID()
 			}
-			st := connect.RoleStack{Status: "CREATE_COMPLETE", RoleARN: "arn:aws:iam::" + account + ":role/HermesDiscoveryReadOnly", ExternalID: ext, TrustedPrincipal: req.Principal}
+			st := connect.Role{RoleARN: "arn:aws:iam::" + account + ":role/HermesDiscoveryReadOnly", ExternalID: ext, TrustedPrincipal: req.Principal, Current: true}
 			w.mu.Lock()
 			w.role = &st
 			w.mu.Unlock()
 			return st, nil
 		},
 		AWSRemoveRole: func(ctx context.Context, _, _ string, p connect.Progress) error {
-			p.Step("delete", "running", "Deleting the stack hermes-discovery-role.")
+			p.Step("delete", "running", "Deleting HermesDiscoveryReadOnly.")
 			if err := w.wait(ctx, 4); err != nil {
 				return err
 			}
@@ -156,24 +152,24 @@ func (w *World) Actions() uiserver.Actions {
 			_ = w.wait(ctx, 1)
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			s := connect.GCPState{GCloud: w.gcloud, Brew: true, SignedIn: w.gcpSigned}
+			s := connect.GCPState{GCloud: w.gcloud, Installable: true, SignedIn: w.gcpSigned}
 			if w.gcpSigned {
 				s.Account = "you@example.com"
 			}
 			return s
 		},
 		GCPInstall: func(ctx context.Context, p connect.Progress) error {
-			p.Step("install", "running", "Installing the Google Cloud CLI with Homebrew. This takes a few minutes.")
-			for _, l := range []string{"==> Downloading https://dl.google.com/dl/cloudsdk/release/google-cloud-cli-darwin-arm.tar.gz", "==> Installing Cask gcloud-cli", "==> Linking Binary 'gcloud' to '/opt/homebrew/bin/gcloud'", "gcloud-cli was successfully installed!"} {
+			for _, mb := range []int{0, 14, 28, 42, 55} {
+				p.Step("download", "running", fmt.Sprintf("Downloading the Google Cloud CLI from dl.google.com: %d of 55 MB.", mb))
 				if err := w.wait(ctx, 2); err != nil {
 					return errors.New("install cancelled")
 				}
-				p.Line(l)
 			}
+			p.Step("download", "done", "Downloaded and unpacked.")
 			w.mu.Lock()
 			w.gcloud = true
 			w.mu.Unlock()
-			p.Step("install", "done", "Installed.")
+			p.Step("install", "done", "Google Cloud SDK 594.0.1, in ~/google-cloud-sdk.")
 			return nil
 		},
 		GCPSignIn: func(ctx context.Context, p connect.Progress) error {

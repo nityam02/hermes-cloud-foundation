@@ -37,19 +37,16 @@ export function shortArn(arn: string): string {
   return rest.replace(/^assumed-role\//, "role/");
 }
 
-export type RoleState = "loading" | "none" | "ready" | "outdated" | "other-principal" | "busy" | "broken" | "error";
+export type RoleState = "loading" | "none" | "ready" | "outdated" | "other-principal" | "error";
 
 export function roleState(find: RoleFind | null, me: string): RoleState {
   if (!find) return "loading";
   if (find.error) return "error";
-  const s = find.stack;
-  if (!find.found || !s) return "none";
-  if (s.status.endsWith("_IN_PROGRESS")) return "busy";
-  const complete = ["CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE", "IMPORT_ROLLBACK_COMPLETE"].includes(s.status);
-  if (!complete || !s.role_arn) return "broken";
-  // Older templates hid the external ID, so the role cannot be used until it is updated.
-  if (!s.external_id) return "outdated";
-  if (s.trusted_principal && me && s.trusted_principal !== me) return "other-principal";
+  const r = find.role;
+  if (!find.found || !r) return "none";
+  // Without an external ID in its trust policy, the role cannot be used safely through Hermes.
+  if (!r.external_id) return "outdated";
+  if (r.trusted_principal && me && r.trusted_principal !== me) return "other-principal";
   return "ready";
 }
 
@@ -57,9 +54,11 @@ export function roleState(find: RoleFind | null, me: string): RoleState {
 export function gcpFixes(r: CheckResult | null): { billing: boolean; apis: "required" | "recommended" | null } {
   if (!r) return { billing: false, apis: null };
   const billing = r.steps.some((s) => s.id === "billing" && s.status === "fail");
+  // Billing that cannot be read usually means the Cloud Billing API is off: turning APIs on fixes it.
+  const billingUnread = r.steps.some((s) => s.id === "billing" && s.status === "warn");
   const apis = r.steps.find((s) => s.id === "apis");
   let need: "required" | "recommended" | null = null;
-  if (apis && (apis.status === "fail" || apis.status === "warn")) need = "required";
+  if ((apis && (apis.status === "fail" || apis.status === "warn")) || billingUnread) need = "required";
   else if (apis && /more are needed/.test(apis.detail ?? "")) need = "recommended";
   return { billing, apis: need };
 }

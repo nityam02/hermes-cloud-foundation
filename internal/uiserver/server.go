@@ -54,10 +54,11 @@ type Actions struct {
 	AWSIdentity func(ctx context.Context, profile, region string) (arn, account string, err error)
 	// AWSSignIn runs the AWS CLI's own browser sign-in.
 	AWSSignIn func(ctx context.Context, req connect.AWSSignInRequest, p connect.Progress) error
-	// AWSFindRole, AWSEnsureRole and AWSRemoveRole manage the read-only role stack with the operator's
-	// own sign-in. They are the only AWS writes, and run only when the operator asks on the page.
-	AWSFindRole   func(ctx context.Context, profile, region string) (*connect.RoleStack, error)
-	AWSEnsureRole func(ctx context.Context, req connect.RoleRequest, p connect.Progress) (connect.RoleStack, error)
+	// AWSFindRole, AWSEnsureRole and AWSRemoveRole manage the read-only discovery role with the
+	// operator's own sign-in (direct IAM calls). They are the only AWS writes, and run only when the
+	// operator asks on the page.
+	AWSFindRole   func(ctx context.Context, profile, region string) (*connect.Role, error)
+	AWSEnsureRole func(ctx context.Context, req connect.RoleRequest, p connect.Progress) (connect.Role, error)
 	AWSRemoveRole func(ctx context.Context, profile, region string, p connect.Progress) error
 	CheckAWS      func(ctx context.Context, req connect.AWSRequest) connect.Result
 
@@ -466,7 +467,7 @@ func (s *server) awsFindRole(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, out)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"found": st != nil && st.Status != "DELETE_COMPLETE", "stack": st})
+	writeJSON(w, 200, map[string]any{"found": st != nil, "role": st})
 }
 
 func (s *server) awsEnsureRole(w http.ResponseWriter, r *http.Request) {

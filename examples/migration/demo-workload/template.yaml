@@ -1,0 +1,156 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Hermes demo workload: a small "orders" app to discover and plan a migration for. One EC2 web
+  server, PostgreSQL on RDS (password managed in Secrets Manager), an S3 bucket, an SQS queue with a
+  dead-letter queue, an SNS topic and a DynamoDB table, in the default VPC. Nothing is reachable from
+  the internet. It costs a few cents per hour (mostly the EC2 instance and the database); delete the
+  stack when you are done.
+
+Parameters:
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  InstanceType:
+    Type: String
+    Default: t3.micro
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.micro
+
+Resources:
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: hermes-demo web server, HTTP from inside the default VPC only
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 172.31.0.0/16
+      Tags:
+        - { Key: Name, Value: hermes-demo-web }
+        - { Key: hermes-demo, Value: workload }
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: hermes-demo database, PostgreSQL from the web server only
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !GetAtt WebSecurityGroup.GroupId
+      Tags:
+        - { Key: Name, Value: hermes-demo-db }
+        - { Key: hermes-demo, Value: workload }
+
+  WebServer:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SecurityGroupIds: [!GetAtt WebSecurityGroup.GroupId]
+      MetadataOptions: { HttpTokens: required }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 8, VolumeType: gp3, Encrypted: true }
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          dnf install -y nginx
+          echo '<h1>Orders service (Hermes demo)</h1>' > /usr/share/nginx/html/index.html
+          systemctl enable --now nginx
+      Tags:
+        - { Key: Name, Value: hermes-demo-web }
+        - { Key: app, Value: orders }
+        - { Key: hermes-demo, Value: workload }
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: hermes-demo-orders-db
+      Engine: postgres
+      EngineVersion: "16"
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: orders
+      MasterUsername: orders
+      ManageMasterUserPassword: true
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 1
+      DeletionProtection: false
+      VPCSecurityGroups: [!GetAtt DbSecurityGroup.GroupId]
+      Tags:
+        - { Key: app, Value: orders }
+        - { Key: hermes-demo, Value: workload }
+
+  AssetsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration: { Status: Enabled }
+      Tags:
+        - { Key: app, Value: orders }
+        - { Key: hermes-demo, Value: workload }
+
+  OrdersDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: hermes-demo-orders-dlq
+      MessageRetentionPeriod: 1209600
+      Tags:
+        - { Key: hermes-demo, Value: workload }
+
+  OrdersQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: hermes-demo-orders
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrdersDeadLetterQueue.Arn
+        maxReceiveCount: 5
+      Tags:
+        - { Key: app, Value: orders }
+        - { Key: hermes-demo, Value: workload }
+
+  OrderEventsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: hermes-demo-order-events
+      Tags:
+        - { Key: app, Value: orders }
+        - { Key: hermes-demo, Value: workload }
+
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    Properties:
+      TableName: hermes-demo-sessions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: id, KeyType: HASH }
+      Tags:
+        - { Key: app, Value: orders }
+        - { Key: hermes-demo, Value: workload }
+
+Outputs:
+  WebServerId:
+    Value: !Ref WebServer
+  DatabaseEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  AssetsBucketName:
+    Value: !Ref AssetsBucket

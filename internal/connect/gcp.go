@@ -47,7 +47,8 @@ var GCPDeployPermissions = []string{
 var (
 	GCPRequiredAPIs    = []string{"cloudresourcemanager.googleapis.com", "serviceusage.googleapis.com"}
 	GCPRecommendedAPIs = []string{"run.googleapis.com", "sqladmin.googleapis.com", "storage.googleapis.com", "pubsub.googleapis.com",
-		"secretmanager.googleapis.com", "cloudkms.googleapis.com", "compute.googleapis.com", "iam.googleapis.com"}
+		"secretmanager.googleapis.com", "cloudkms.googleapis.com", "compute.googleapis.com", "iam.googleapis.com",
+		"cloudbilling.googleapis.com"} // read by the readiness check to see whether billing is linked
 )
 
 // GCPDeps are the Google calls, replaceable in tests.
@@ -180,7 +181,8 @@ func CheckGCP(ctx context.Context, d GCPDeps, req GCPRequest) Result {
 		r.Steps = append(r.Steps, Step{ID: "billing", Title: "Billing is enabled", Status: Fail, Detail: "The project has no billing account.",
 			Fix: "Link a billing account to the project in the Google Cloud console (Open billing, below). Cloud Run, Cloud SQL and most services need it."})
 	default:
-		r.Steps = append(r.Steps, Step{ID: "billing", Title: "Billing is enabled", Status: Warn, Detail: "Hermes could not read the billing status with this sign-in.", Fix: "Check in the console that billing is linked."})
+		r.Steps = append(r.Steps, Step{ID: "billing", Title: "Billing is enabled", Status: Warn, Detail: "Hermes could not read the billing status with this sign-in.",
+			Fix: "Hermes reads it through the Cloud Billing API, which may be off in this project: turn on the APIs Hermes uses (below), then check again. Or check in the console that billing is linked."})
 	}
 
 	// APIs

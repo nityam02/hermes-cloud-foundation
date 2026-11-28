@@ -1,6 +1,8 @@
 package connect
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -15,11 +20,11 @@ import (
 
 // GCPState is what the page needs to know about Google Cloud on this machine.
 type GCPState struct {
-	GCloud   bool   `json:"gcloud"`            // the Google Cloud CLI is installed
-	Brew     bool   `json:"brew"`              // Homebrew is installed, so Hermes can install the CLI
-	SignedIn bool   `json:"signed_in"`         // Application Default Credentials work
-	Account  string `json:"account,omitempty"` // the signed-in email, when Google says
-	Problem  string `json:"problem,omitempty"` // why a sign-in that exists cannot be used
+	GCloud      bool   `json:"gcloud"`            // the Google Cloud CLI is installed
+	Installable bool   `json:"installable"`       // Google publishes an archive for this machine, so Hermes can install the CLI
+	SignedIn    bool   `json:"signed_in"`         // Application Default Credentials work
+	Account     string `json:"account,omitempty"` // the signed-in email, when Google says
+	Problem     string `json:"problem,omitempty"` // why a sign-in that exists cannot be used
 }
 
 // GCPStatus checks for the CLI and the sign-in. The only call is Google's userinfo endpoint, which also
@@ -27,7 +32,7 @@ type GCPState struct {
 func GCPStatus(ctx context.Context, d GCPDeps) GCPState {
 	var s GCPState
 	_, s.GCloud = FindTool("gcloud")
-	_, s.Brew = FindTool("brew")
+	s.Installable = gcloudArchiveURL() != ""
 	cl, err := d.HTTP(ctx)
 	if err != nil {
 		return s
@@ -65,28 +70,174 @@ func GCPSignIn(ctx context.Context, p Progress) error {
 	return nil
 }
 
-// InstallGCloud installs the Google Cloud CLI with Homebrew (`brew install --cask gcloud-cli`).
+// gcloudArchiveURL is Google's official, self-contained archive of the Google Cloud CLI for this
+// machine (it bundles its own Python), or "" when Google publishes none.
+var gcloudArchiveURL = func() string {
+	osName := map[string]string{"darwin": "darwin", "linux": "linux"}[runtime.GOOS]
+	arch := map[string]string{"arm64": "arm", "amd64": "x86_64"}[runtime.GOARCH]
+	if osName == "" || arch == "" {
+		return ""
+	}
+	return "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-" + osName + "-" + arch + ".tar.gz"
+}
+
+// gcloudParent is where the archive is unpacked: the home directory, as Google's own installer does
+// (~/google-cloud-sdk). Tests replace it.
+var gcloudParent = func() string { h, _ := os.UserHomeDir(); return h }
+
+// downloadClient fetches the archive. Tests replace it.
+var downloadClient = &http.Client{Timeout: 15 * time.Minute}
+
+// InstallGCloud downloads Google's official archive of the Google Cloud CLI over HTTPS from
+// dl.google.com and unpacks it into ~/google-cloud-sdk. It needs no package manager and no build:
+// Homebrew compiles from source on older macOS releases, which took over twenty minutes on a real
+// machine and was dropped.
 func InstallGCloud(ctx context.Context, p Progress) error {
 	if _, ok := FindTool("gcloud"); ok {
 		p.Step("install", "done", "The Google Cloud CLI is already installed.")
 		return nil
 	}
-	brew, ok := FindTool("brew")
-	if !ok {
-		return errors.New("homebrew is not installed, so Hermes cannot install the Google Cloud CLI for you. Install it from https://cloud.google.com/sdk/docs/install, then check again")
+	src := gcloudArchiveURL()
+	if src == "" {
+		return errors.New("google publishes no archive for this machine. Install the Google Cloud CLI from https://cloud.google.com/sdk/docs/install, then check again")
 	}
-	p.Step("install", "running", "Installing the Google Cloud CLI with Homebrew. This takes a few minutes.")
-	if err := RunTool(ctx, brew, []string{"install", "--cask", "gcloud-cli"}, p.Line); err != nil {
-		if errors.Is(err, context.Canceled) {
+	parent := gcloudParent()
+	dest := filepath.Join(parent, "google-cloud-sdk")
+	if _, err := os.Stat(dest); err == nil {
+		return fmt.Errorf("%s already exists but has no working gcloud. Remove it or finish that install, then check again", dest)
+	}
+	tmp, err := os.MkdirTemp(parent, ".google-cloud-sdk-download-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+
+	p.Step("download", "running", "Downloading the Google Cloud CLI from dl.google.com.")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := downloadClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
 			return errors.New("install cancelled")
 		}
-		return fmt.Errorf("homebrew could not install the Google Cloud CLI: %w", err)
+		return fmt.Errorf("download failed: %w", err)
 	}
-	if _, ok := FindTool("gcloud"); !ok {
-		return errors.New("homebrew finished, but Hermes cannot find gcloud. Open a new terminal, check `gcloud --version`, then restart `hermes ui`")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download failed: dl.google.com answered %d", resp.StatusCode)
 	}
-	p.Step("install", "done", "Installed.")
+	body := &countingReader{r: resp.Body, total: resp.ContentLength, report: func(done, total int64) {
+		if total > 0 {
+			p.Step("download", "running", fmt.Sprintf("Downloading the Google Cloud CLI from dl.google.com: %d of %d MB.", done>>20, total>>20))
+		}
+	}}
+	if err := untarGz(body, tmp, "google-cloud-sdk/"); err != nil {
+		if ctx.Err() != nil {
+			return errors.New("install cancelled")
+		}
+		return fmt.Errorf("could not unpack the archive: %w", err)
+	}
+	p.Step("download", "done", "Downloaded and unpacked.")
+	if err := os.Rename(filepath.Join(tmp, "google-cloud-sdk"), dest); err != nil {
+		return err
+	}
+	p.Step("install", "running", "Checking that gcloud runs.")
+	var version string
+	vctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := RunTool(vctx, filepath.Join(dest, "bin", "gcloud"), []string{"--version"}, func(l string) {
+		if version == "" {
+			version = strings.TrimSpace(l)
+		}
+	}); err != nil {
+		return fmt.Errorf("unpacked into %s, but gcloud does not run: %w", dest, err)
+	}
+	p.Step("install", "done", firstNonEmpty(version, "Installed")+", in "+dest+".")
 	return nil
+}
+
+type countingReader struct {
+	r            io.Reader
+	done, total  int64
+	lastReported int64
+	report       func(done, total int64)
+}
+
+func (c *countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	c.done += int64(n)
+	if c.done-c.lastReported >= 4<<20 || err == io.EOF {
+		c.lastReported = c.done
+		c.report(c.done, c.total)
+	}
+	return n, err
+}
+
+// untarGz unpacks a .tar.gz into dir. Every entry must sit under prefix, and no entry (or symlink
+// target) may leave dir.
+func untarGz(r io.Reader, dir, prefix string) error {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	inside := func(p string) bool {
+		rel, err := filepath.Rel(dir, p)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := filepath.Clean(h.Name)
+		if !strings.HasPrefix(h.Name, prefix) || filepath.IsAbs(name) {
+			return fmt.Errorf("unexpected entry %q", h.Name)
+		}
+		target := filepath.Join(dir, name)
+		if !inside(target) {
+			return fmt.Errorf("entry %q leaves the install folder", h.Name)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o750); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode)&0o750) //nolint:gosec // target is checked to stay inside dir
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(f, io.LimitReader(tr, h.Size)); err != nil {
+				_ = f.Close()
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if filepath.IsAbs(h.Linkname) || !inside(filepath.Join(filepath.Dir(target), h.Linkname)) { //nolint:gosec // this is the traversal check
+				return fmt.Errorf("link %q points outside the install folder", h.Name)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+				return err
+			}
+			if err := os.Symlink(h.Linkname, target); err != nil {
+				return err
+			}
+		default:
+			// Hard links, devices and the like are not expected in the archive: skip them.
+		}
+	}
 }
 
 // GCPProject is one project the signed-in account can see.

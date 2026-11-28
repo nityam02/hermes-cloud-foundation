@@ -345,10 +345,10 @@ func TestLanesLetAWSAndGoogleWorkAtTheSameTime(t *testing.T) {
 
 func TestRoleEnsureRefusesRootAndReturnsTheRole(t *testing.T) {
 	h := newHandler(t, Config{Actions: Actions{
-		AWSFindRole: func(context.Context, string, string) (*connect.RoleStack, error) { return nil, nil },
-		AWSEnsureRole: func(_ context.Context, req connect.RoleRequest, p connect.Progress) (connect.RoleStack, error) {
+		AWSFindRole: func(context.Context, string, string) (*connect.Role, error) { return nil, nil },
+		AWSEnsureRole: func(_ context.Context, req connect.RoleRequest, p connect.Progress) (connect.Role, error) {
 			p.Step("create", "done", "Created.")
-			return connect.RoleStack{Status: "CREATE_COMPLETE", RoleARN: "arn:aws:iam::123456789012:role/HermesDiscoveryReadOnly", ExternalID: "hermes-x-0000000000", TrustedPrincipal: req.Principal}, nil
+			return connect.Role{RoleARN: "arn:aws:iam::123456789012:role/HermesDiscoveryReadOnly", ExternalID: "hermes-x-0000000000", TrustedPrincipal: req.Principal}, nil
 		},
 	}})
 	if w := post(h, "/api/connect/aws/role/ensure", `{"principal":"arn:aws:iam::123456789012:root"}`, nil); w.Code != 400 {
@@ -362,7 +362,7 @@ func TestRoleEnsureRefusesRootAndReturnsTheRole(t *testing.T) {
 	var id struct{ ID string }
 	_ = json.Unmarshal(post(h, "/api/connect/aws/role/ensure", `{"profile":"p","principal":"arn:aws:iam::123456789012:user/op"}`, nil).Body.Bytes(), &id)
 	j := waitJob(t, h, id.ID)
-	var st connect.RoleStack
+	var st connect.Role
 	_ = json.Unmarshal(j.Result, &st)
 	if j.State != "done" || st.RoleARN == "" || st.TrustedPrincipal != "arn:aws:iam::123456789012:user/op" {
 		t.Fatalf("%+v %+v", j, st)
@@ -442,7 +442,7 @@ func TestAJobWithNoStepsYetStillHasAList(t *testing.T) {
 }
 
 func TestFindRoleSaysWhenTheSignInMayNotManageTheStack(t *testing.T) {
-	h := newHandler(t, Config{Actions: Actions{AWSFindRole: func(context.Context, string, string) (*connect.RoleStack, error) {
+	h := newHandler(t, Config{Actions: Actions{AWSFindRole: func(context.Context, string, string) (*connect.Role, error) {
 		return nil, connect.ErrSetupDenied
 	}}})
 	var out struct {
@@ -456,7 +456,7 @@ func TestFindRoleSaysWhenTheSignInMayNotManageTheStack(t *testing.T) {
 	var pol struct{ Policy string }
 	w := post(h, "/api/connect/aws/setup-policy", `{"account":"123456789012"}`, nil)
 	_ = json.Unmarshal(w.Body.Bytes(), &pol)
-	if w.Code != 200 || !strings.Contains(pol.Policy, "stack/hermes-discovery-role/*") {
+	if w.Code != 200 || !strings.Contains(pol.Policy, "role/HermesDiscoveryReadOnly") {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	if w := post(h, "/api/connect/aws/setup-policy", `{"account":"12; drop"}`, nil); w.Code != 400 {

@@ -100,17 +100,16 @@ describe("connect decisions", () => {
     expect(profileState(ok("a", "arn:aws:iam::123456789012:user/ops/alice")).text).toBe("Signed in as user/ops/alice");
     expect(shortArn("arn:aws:sts::123456789012:assumed-role/Admin/alice")).toBe("role/Admin/alice");
   });
-  it("knows when the role is ready, missing, busy, broken or trusts someone else", () => {
+  it("knows when the role is ready, missing, without an external ID, or trusts someone else", () => {
     const me = "arn:aws:iam::1:user/op";
-    const stack = { status: "CREATE_COMPLETE", role_arn: "arn:aws:iam::1:role/HermesDiscoveryReadOnly", external_id: "hermes-0123456789abcdef", trusted_principal: me };
+    const role = { role_arn: "arn:aws:iam::1:role/HermesDiscoveryReadOnly", external_id: "hermes-0123456789abcdef", trusted_principal: me, current: true };
     expect(roleState(null, me)).toBe("loading");
     expect(roleState({ found: false }, me)).toBe("none");
     expect(roleState({ found: false, error: "denied" }, me)).toBe("error");
-    expect(roleState({ found: true, stack }, me)).toBe("ready");
-    expect(roleState({ found: true, stack: { ...stack, status: "UPDATE_IN_PROGRESS" } }, me)).toBe("busy");
-    expect(roleState({ found: true, stack: { ...stack, status: "ROLLBACK_COMPLETE" } }, me)).toBe("broken");
-    expect(roleState({ found: true, stack: { ...stack, trusted_principal: "arn:aws:iam::1:user/other" } }, me)).toBe("other-principal");
-    expect(roleState({ found: true, stack: { ...stack, external_id: undefined } }, me)).toBe("outdated");
+    expect(roleState({ found: true, role }, me)).toBe("ready");
+    expect(roleState({ found: true, role: { ...role, current: false } }, me)).toBe("ready");
+    expect(roleState({ found: true, role: { ...role, trusted_principal: "arn:aws:iam::1:user/other" } }, me)).toBe("other-principal");
+    expect(roleState({ found: true, role: { ...role, external_id: undefined } }, me)).toBe("outdated");
   });
   it("turns Google check results into the right buttons", () => {
     const r = (steps: CheckResult["steps"]): CheckResult => ({ ok: false, summary: "", steps });

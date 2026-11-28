@@ -3,12 +3,16 @@
 package connect
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,203 +256,253 @@ func TestRunToolCancelStopsTheWholeProcessGroup(t *testing.T) {
 	}
 }
 
-func TestGCPSignInAndInstall(t *testing.T) {
-	dir, log := fakeTools(t, map[string]string{
-		"brew": `if [ "$1" = install ]; then printf '#!/bin/sh\necho "gcloud $*" >> "$HERMES_FAKE_LOG"\necho "Your browser has been opened to visit:"\necho "    https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=1"\n' > "$(dirname "$0")/gcloud"; chmod +x "$(dirname "$0")/gcloud"; echo "==> Installing Cask gcloud-cli"; fi`,
-	})
+func gcloudArchive(t *testing.T, entries map[string]string, links map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = tw.Write([]byte(body))
+	}
+	for name, target := range links {
+		_ = tw.WriteHeader(&tar.Header{Name: name, Linkname: target, Typeflag: tar.TypeSymlink})
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	return buf.Bytes()
+}
+
+func serveArchive(t *testing.T, archive []byte) (home string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive) }))
+	t.Cleanup(srv.Close)
+	home = t.TempDir()
+	oldURL, oldParent, oldClient := gcloudArchiveURL, gcloudParent, downloadClient
+	gcloudArchiveURL = func() string { return srv.URL + "/google-cloud-cli.tar.gz" }
+	gcloudParent = func() string { return home }
+	downloadClient = srv.Client()
+	toolDirs = func() []string { return []string{filepath.Join(home, "google-cloud-sdk", "bin")} }
+	t.Cleanup(func() { gcloudArchiveURL, gcloudParent, downloadClient = oldURL, oldParent, oldClient })
+	return home
+}
+
+func TestInstallGCloudFromGooglesArchiveThenSignIn(t *testing.T) {
+	_, log := fakeTools(t, nil)
+	gcloud := "#!/bin/sh\necho \"gcloud $*\" >> \"$HERMES_FAKE_LOG\"\nif [ \"$1\" = --version ]; then echo 'Google Cloud SDK 594.0.1'; exit 0; fi\necho 'Your browser has been opened to visit:'\necho '    https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=1'\n"
+	home := serveArchive(t, gcloudArchive(t, map[string]string{"google-cloud-sdk/bin/gcloud": gcloud, "google-cloud-sdk/VERSION": "594.0.1"}, map[string]string{"google-cloud-sdk/bin/gcloud-alias": "gcloud"}))
+
 	if err := GCPSignIn(context.Background(), newRecorder()); err == nil || !strings.Contains(err.Error(), "not installed") {
 		t.Fatalf("sign-in without gcloud: %v", err)
+	}
+	if st := GCPStatus(context.Background(), GCPDeps{HTTP: func(context.Context) (*http.Client, error) { return nil, errors.New("none") }}); st.GCloud || !st.Installable {
+		t.Fatalf("%+v", st)
 	}
 	rec := newRecorder()
 	if err := InstallGCloud(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "gcloud")); err != nil || rec.steps["install"] != "done" {
-		t.Fatalf("install: %v %v", err, rec.steps)
+	if rec.steps["install"] != "done" || rec.steps["download"] != "done" {
+		t.Fatalf("%v", rec.steps)
+	}
+	if _, err := os.Stat(filepath.Join(home, "google-cloud-sdk", "bin", "gcloud")); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 1 {
+		t.Fatalf("the temporary download folder must be removed: %v", entries)
 	}
 	rec = newRecorder()
 	if err := GCPSignIn(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
 	got := calls(t, log)
-	if got[0] != "brew install --cask gcloud-cli" || got[len(got)-1] != "gcloud auth application-default login" {
+	if got[len(got)-1] != "gcloud auth application-default login" {
 		t.Fatalf("calls: %v", got)
 	}
 	if len(rec.links) != 1 || !strings.HasPrefix(rec.links[0], "https://accounts.google.com/") {
 		t.Fatalf("links: %v", rec.links)
 	}
-	// Already installed: nothing runs.
-	before := len(calls(t, log))
-	if err := InstallGCloud(context.Background(), newRecorder()); err != nil || len(calls(t, log)) != before {
-		t.Fatal("install must be a no-op when gcloud is there")
+	// Installed: nothing is downloaded again.
+	if err := InstallGCloud(context.Background(), newRecorder()); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestInstallGCloudWithoutHomebrew(t *testing.T) {
+func TestInstallGCloudRefusesArchivesThatEscapeTheFolder(t *testing.T) {
+	for name, archive := range map[string][]byte{
+		"dot-dot":       gcloudArchive(t, map[string]string{"google-cloud-sdk/../../evil": "x"}, nil),
+		"wrong prefix":  gcloudArchive(t, map[string]string{"elsewhere/bin/gcloud": "x"}, nil),
+		"absolute link": gcloudArchive(t, map[string]string{"google-cloud-sdk/VERSION": "1"}, map[string]string{"google-cloud-sdk/bin/x": "/etc/passwd"}),
+		"escaping link": gcloudArchive(t, map[string]string{"google-cloud-sdk/VERSION": "1"}, map[string]string{"google-cloud-sdk/bin/x": "../../../outside"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeTools(t, nil)
+			home := serveArchive(t, archive)
+			if err := InstallGCloud(context.Background(), newRecorder()); err == nil {
+				t.Fatal("expected a refusal")
+			}
+			if _, err := os.Stat(filepath.Join(home, "google-cloud-sdk")); err == nil {
+				t.Fatal("nothing may be installed from a bad archive")
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(home), "evil")); err == nil {
+				t.Fatal("an entry escaped the folder")
+			}
+		})
+	}
+}
+
+func TestInstallGCloudWithoutAnArchiveForThisMachine(t *testing.T) {
 	fakeTools(t, nil)
+	old := gcloudArchiveURL
+	gcloudArchiveURL = func() string { return "" }
+	t.Cleanup(func() { gcloudArchiveURL = old })
 	if err := InstallGCloud(context.Background(), newRecorder()); err == nil || !strings.Contains(err.Error(), "cloud.google.com/sdk") {
 		t.Fatalf("%v", err)
 	}
 }
 
-// fakeStack is a CloudFormation stack that moves through one *_IN_PROGRESS describe before settling.
-type fakeStack struct {
-	cur      *RoleStack
-	next     *RoleStack // what the stack becomes after the busy describe; Status "gone" means deleted
-	calls    []string
-	params   map[string]string
-	body     string
-	onCreate string // final status of a create (default CREATE_COMPLETE)
-	changed  bool   // whether an update changes anything
-	err      error
+// fakeIAM is the discovery role in a pretend account.
+type fakeIAM struct {
+	role   *Role
+	policy string
+	trust  string
+	calls  []string
+	err    error
 }
 
-func (f *fakeStack) Describe(context.Context) (*RoleStack, error) {
-	f.calls = append(f.calls, "describe")
+func (f *fakeIAM) Get(context.Context) (*Role, error) {
+	f.calls = append(f.calls, "get")
 	if f.err != nil {
 		return nil, f.err
 	}
-	if f.cur != nil && stackBusy(f.cur.Status) && f.next != nil {
-		c := *f.cur
-		f.cur, f.next = f.next, nil
-		if f.cur.Status == "gone" {
-			f.cur = nil
-		}
-		return &c, nil
-	}
-	if f.cur == nil {
+	if f.role == nil {
 		return nil, nil
 	}
-	c := *f.cur
+	c := *f.role
+	if f.trust != "" {
+		c.TrustedPrincipal, c.ExternalID = ParseTrust(f.trust)
+	}
+	if f.policy != "" {
+		c.Current = SamePolicy(f.policy, DiscoveryPolicyDocument())
+	}
 	return &c, nil
 }
 
-func (f *fakeStack) Create(_ context.Context, body string, params map[string]string) error {
+func (f *fakeIAM) Create(_ context.Context, trust, policy string) error {
 	f.calls = append(f.calls, "create")
-	f.body, f.params = body, params
-	final := f.onCreate
-	if final == "" {
-		final = "CREATE_COMPLETE"
-	}
-	f.cur = &RoleStack{Status: "CREATE_IN_PROGRESS"}
-	f.next = &RoleStack{Status: final, ExternalID: params["ExternalId"], TrustedPrincipal: params["TrustedPrincipalArn"]}
-	if final == "CREATE_COMPLETE" {
-		f.next.RoleARN = "arn:aws:iam::123456789012:role/HermesDiscoveryReadOnly"
-	}
+	f.role = &Role{RoleARN: "arn:aws:iam::123456789012:role/" + RoleName}
+	f.trust, f.policy = trust, policy
 	return nil
 }
 
-func (f *fakeStack) Update(_ context.Context, body string, params map[string]string) (bool, error) {
-	f.calls = append(f.calls, "update")
-	f.body, f.params = body, params
-	if !f.changed {
-		return false, nil
-	}
-	next := *f.cur
-	next.Status = "UPDATE_COMPLETE"
-	next.TrustedPrincipal = params["TrustedPrincipalArn"]
-	if params["ExternalId"] != "" {
-		next.ExternalID = params["ExternalId"]
-	}
-	f.cur, f.next = &RoleStack{Status: "UPDATE_IN_PROGRESS"}, &next
-	return true, nil
+func (f *fakeIAM) SetTrust(_ context.Context, trust string) error {
+	f.calls = append(f.calls, "trust")
+	f.trust = trust
+	return nil
 }
 
-func (f *fakeStack) Delete(context.Context) error {
+func (f *fakeIAM) SetPolicy(_ context.Context, policy string) error {
+	f.calls = append(f.calls, "policy")
+	f.policy = policy
+	return nil
+}
+
+func (f *fakeIAM) Delete(context.Context) error {
 	f.calls = append(f.calls, "delete")
-	f.cur, f.next = &RoleStack{Status: "DELETE_IN_PROGRESS"}, &RoleStack{Status: "gone"}
+	f.role = nil
 	return nil
-}
-
-func (f *fakeStack) FailureReason(context.Context) string {
-	return "Resource creation cancelled: iam:CreateRole denied"
 }
 
 const me = "arn:aws:iam::123456789012:user/op"
 
-func TestEnsureRoleCreatesTheStackFromTheHermesTemplate(t *testing.T) {
-	f := &fakeStack{}
+func TestEnsureRoleCreatesTheRoleWithTheReadOnlyPolicy(t *testing.T) {
+	f := &fakeIAM{}
 	rec := newRecorder()
-	st, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me, ExternalID: goodExt}, rec, time.Millisecond)
+	role, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me, ExternalID: goodExt}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.RoleARN == "" || st.ExternalID != goodExt || f.params["TrustedPrincipalArn"] != me {
-		t.Fatalf("%+v %v", st, f.params)
+	if role.RoleARN == "" || role.ExternalID != goodExt || role.TrustedPrincipal != me || !role.Current {
+		t.Fatalf("%+v", role)
 	}
-	if f.body != string(RoleTemplate()) {
-		t.Fatal("the stack must be made from the Hermes template, unchanged")
+	if !SamePolicy(f.policy, DiscoveryPolicyDocument()) || !strings.Contains(f.trust, `"sts:ExternalId":"`+goodExt+`"`) {
+		t.Fatalf("trust %s", f.trust)
 	}
-	if strings.Join(f.calls, ",") != "describe,create,describe,describe" || rec.steps["create"] != "done" {
+	if strings.Join(f.calls, ",") != "get,create,get" || rec.steps["create"] != "done" {
 		t.Fatalf("calls %v steps %v", f.calls, rec.steps)
 	}
-	// No external ID supplied: Hermes generates one.
-	f = &fakeStack{}
-	st, err = EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder(), time.Millisecond)
-	if err != nil || !strings.HasPrefix(st.ExternalID, "hermes-") || len(st.ExternalID) < 16 {
-		t.Fatalf("%+v %v", st, err)
+	f = &fakeIAM{}
+	if role, _ := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder()); !strings.HasPrefix(role.ExternalID, "hermes-") {
+		t.Fatalf("Hermes generates the external ID: %+v", role)
 	}
 }
 
-func TestEnsureRoleUpdatesAnExistingStackAndKeepsItsExternalID(t *testing.T) {
-	existing := &RoleStack{Status: "CREATE_COMPLETE", RoleARN: "arn:aws:iam::123456789012:role/HermesDiscoveryReadOnly", ExternalID: "hermes-existing-0000000000", TrustedPrincipal: "arn:aws:iam::123456789012:user/old"}
-	f := &fakeStack{cur: existing, changed: true}
-	st, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me, ExternalID: "hermes-new-ignored-0000000"}, newRecorder(), time.Millisecond)
+func TestEnsureRoleKeepsAnExistingExternalIDAndOnlyChangesWhatIsOld(t *testing.T) {
+	// A role made earlier (here by the CloudFormation template): trusted principal and external ID come
+	// from its trust policy, which IAM returns URL-encoded.
+	old := url.PathEscape(TrustPolicy(me, "hermes-existing-0000000000"))
+	f := &fakeIAM{role: &Role{RoleARN: "arn:aws:iam::123456789012:role/" + RoleName, Stack: "hermes-discovery-role"}, trust: old, policy: `{"Version":"2012-10-17","Statement":[]}`}
+	rec := newRecorder()
+	role, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me, ExternalID: "hermes-new-ignored-0000000"}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.ExternalID != "hermes-existing-0000000000" || st.TrustedPrincipal != me {
-		t.Fatalf("%+v", st)
+	if role.ExternalID != "hermes-existing-0000000000" || !role.Current {
+		t.Fatalf("%+v", role)
 	}
-	if f.params["ExternalId"] != "" || f.params["RoleName"] != "" {
-		t.Fatalf("an update must keep the previous external ID and role name: %v", f.params)
+	if strings.Join(f.calls, ",") != "get,policy,get" || rec.steps["drift"] != "warn" {
+		t.Fatalf("only the permissions were old: %v %v", f.calls, rec.steps)
 	}
-	// Nothing to change: no wait, same answer.
-	f = &fakeStack{cur: &RoleStack{Status: "UPDATE_COMPLETE", RoleARN: existing.RoleARN, ExternalID: existing.ExternalID}}
-	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder(), time.Millisecond); err != nil || strings.Join(f.calls, ",") != "describe,update" {
+	// Up to date: nothing changes.
+	f.calls = nil
+	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder()); err != nil || strings.Join(f.calls, ",") != "get,get" {
 		t.Fatalf("%v %v", err, f.calls)
 	}
-}
-
-func TestEnsureRoleReplacesAFailedAttempt(t *testing.T) {
-	f := &fakeStack{cur: &RoleStack{Status: "ROLLBACK_COMPLETE"}}
-	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder(), time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(strings.Join(f.calls, ","), "describe,delete,describe,describe,create") {
-		t.Fatalf("%v", f.calls)
+	// Someone else trusted: the trust moves to the caller, the external ID stays.
+	f.calls = nil
+	other := "arn:aws:iam::123456789012:user/other"
+	role, _ = EnsureRole(context.Background(), f, RoleRequest{Principal: other}, newRecorder())
+	if role.TrustedPrincipal != other || role.ExternalID != "hermes-existing-0000000000" || strings.Join(f.calls, ",") != "get,trust,get" {
+		t.Fatalf("%+v %v", role, f.calls)
 	}
 }
 
-func TestEnsureRoleExplainsFailuresAndRefusesRoot(t *testing.T) {
-	f := &fakeStack{onCreate: "ROLLBACK_COMPLETE"}
-	_, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder(), time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "iam:CreateRole denied") {
-		t.Fatalf("%v", err)
-	}
-	f = &fakeStack{}
-	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: "arn:aws:iam::123456789012:root"}, newRecorder(), time.Millisecond); err == nil || len(f.calls) != 0 {
+func TestEnsureRoleRefusesRootAndExplainsDenials(t *testing.T) {
+	f := &fakeIAM{}
+	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: "arn:aws:iam::123456789012:root"}, newRecorder()); err == nil || len(f.calls) != 0 {
 		t.Fatalf("root must be refused before any call: %v %v", err, f.calls)
 	}
-	f = &fakeStack{cur: &RoleStack{Status: "UPDATE_ROLLBACK_FAILED"}}
-	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder(), time.Millisecond); err == nil || !strings.Contains(err.Error(), "will not change") {
-		t.Fatalf("a broken stack must be left alone: %v", err)
-	}
-	f = &fakeStack{err: errors.New("api error AccessDenied: not authorized to perform cloudformation:DescribeStacks")}
-	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder(), time.Millisecond); !errors.Is(err, ErrSetupDenied) {
+	f = &fakeIAM{err: errors.New("operation error IAM: GetRole, api error AccessDenied: not authorized to perform: iam:GetRole")}
+	if _, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder()); !errors.Is(err, ErrSetupDenied) {
 		t.Fatalf("%v", err)
 	}
 }
 
 func TestRemoveRole(t *testing.T) {
-	f := &fakeStack{cur: &RoleStack{Status: "CREATE_COMPLETE"}}
+	f := &fakeIAM{role: &Role{RoleARN: "arn:aws:iam::1:role/" + RoleName, Stack: "hermes-discovery-role"}}
 	rec := newRecorder()
-	if err := RemoveRole(context.Background(), f, rec, time.Millisecond); err != nil || rec.steps["delete"] != "done" || f.cur != nil {
-		t.Fatalf("%v %v %+v", err, rec.steps, f.cur)
+	if err := RemoveRole(context.Background(), f, rec); err != nil || f.role != nil || rec.steps["delete"] != "done" {
+		t.Fatalf("%v %+v %v", err, f.role, rec.steps)
 	}
-	f = &fakeStack{}
-	if err := RemoveRole(context.Background(), f, newRecorder(), time.Millisecond); err != nil || strings.Join(f.calls, ",") != "describe" {
+	f = &fakeIAM{}
+	if err := RemoveRole(context.Background(), f, newRecorder()); err != nil || strings.Join(f.calls, ",") != "get" {
 		t.Fatalf("nothing to remove: %v %v", err, f.calls)
+	}
+}
+
+func TestParseTrustAndSamePolicy(t *testing.T) {
+	// Lists of principals and external IDs, URL-encoded as IAM returns them.
+	doc := url.PathEscape(`{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"x"}},{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::1:user/a","arn:aws:iam::1:user/b"]},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":["hermes-aaaaaaaaaaaaaaaa"]}}}]}`)
+	if p, e := ParseTrust(doc); p != "arn:aws:iam::1:user/a" || e != "hermes-aaaaaaaaaaaaaaaa" {
+		t.Fatalf("%q %q", p, e)
+	}
+	if p, e := ParseTrust("not json"); p != "" || e != "" {
+		t.Fatal("garbage")
+	}
+	if !SamePolicy(url.PathEscape(" {\n \"a\" : [1, 2]}"), `{"a":[1,2]}`) || SamePolicy(`{"a":[2,1]}`, `{"a":[1,2]}`) {
+		t.Fatal("SamePolicy compares meaning, not formatting")
 	}
 }
 
@@ -589,32 +643,17 @@ func TestGCPStatusWithoutOrWithAnExpiredSignIn(t *testing.T) {
 	}
 }
 
-func TestEnsureRoleGivesAHiddenExternalIDANewValue(t *testing.T) {
-	// Stacks made from older templates hid the external ID (NoEcho): Describe cannot return it.
-	f := &fakeStack{cur: &RoleStack{Status: "UPDATE_COMPLETE", RoleARN: "arn:aws:iam::123456789012:role/HermesDiscoveryReadOnly", TrustedPrincipal: me}, changed: true}
-	st, err := EnsureRole(context.Background(), f, RoleRequest{Principal: me}, newRecorder(), time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(f.params["ExternalId"], "hermes-") || f.params["RoleName"] != "" {
-		t.Fatalf("a hidden external ID must be replaced, the role name kept: %v", f.params)
-	}
-	if st.ExternalID != f.params["ExternalId"] {
-		t.Fatalf("the new external ID must be returned: %+v", st)
-	}
-}
-
-func TestSetupPolicyIsScopedToTheStackAndTheRole(t *testing.T) {
+func TestSetupPolicyIsScopedToTheRole(t *testing.T) {
 	var doc struct {
 		Statement []struct {
 			Action   []string
 			Resource string
 		}
 	}
-	if err := json.Unmarshal(SetupPolicy("123456789012"), &doc); err != nil || len(doc.Statement) != 2 {
+	if err := json.Unmarshal(SetupPolicy("123456789012"), &doc); err != nil || len(doc.Statement) != 1 {
 		t.Fatalf("%v %+v", err, doc)
 	}
-	if doc.Statement[0].Resource != "arn:aws:cloudformation:*:123456789012:stack/hermes-discovery-role/*" || doc.Statement[1].Resource != "arn:aws:iam::123456789012:role/HermesDiscoveryReadOnly" {
+	if doc.Statement[0].Resource != "arn:aws:iam::123456789012:role/HermesDiscoveryReadOnly" {
 		t.Fatalf("%+v", doc)
 	}
 	for _, st := range doc.Statement {
@@ -624,7 +663,7 @@ func TestSetupPolicyIsScopedToTheStackAndTheRole(t *testing.T) {
 			}
 		}
 	}
-	if !errors.Is(explainStackErr(errors.New("api error AccessDenied: not authorized to perform: cloudformation:DescribeStacks")), ErrSetupDenied) {
+	if !errors.Is(explainRoleErr(errors.New("api error AccessDenied: not authorized to perform: iam:GetRole")), ErrSetupDenied) {
 		t.Fatal("access denied must map to ErrSetupDenied")
 	}
 }

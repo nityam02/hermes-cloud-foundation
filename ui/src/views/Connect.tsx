@@ -11,7 +11,7 @@ import {
   type Identity,
   type Job,
   type RoleFind,
-  type RoleStack,
+  type Role,
   type Status,
 } from "../api";
 import { Checklist, CopyButton, Field, Problems, StatusIcon } from "../components";
@@ -286,8 +286,8 @@ function AwsSide({ conn, setAws, can }: { conn: Connection; setAws: SetAws; can:
       void rescan().then((list) => adopt(pending.current, list));
     }
     if (j.kind === "aws-role" && j.state === "done") {
-      const st = j.result as RoleStack;
-      setFind({ found: true, stack: st });
+      const st = j.result as Role;
+      setFind({ found: true, role: st });
       setAws({ role_arn: st.role_arn ?? "", external_id: st.external_id ?? "", ok: false, checked: "", summary: "" });
       autoChecked.current = "";
     }
@@ -306,9 +306,9 @@ function AwsSide({ conn, setAws, can }: { conn: Connection; setAws: SetAws; can:
     void api.post<RoleFind>("api/connect/aws/role", { profile: aRef.current.profile, region: aRef.current.region }).then(
       (r) => {
         setFind(r);
-        const st = r.stack;
-        if (r.found && st?.role_arn && (st.role_arn !== aRef.current.role_arn || st.external_id !== aRef.current.external_id)) {
-          setAws({ role_arn: st.role_arn, external_id: st.external_id ?? "", ok: false });
+        const st = r.role;
+        if (r.found && st?.role_arn && st.external_id && (st.role_arn !== aRef.current.role_arn || st.external_id !== aRef.current.external_id)) {
+          setAws({ role_arn: st.role_arn, external_id: st.external_id, ok: false });
         }
       },
       (e: Error) => setFind({ found: false, error: e.message }),
@@ -450,11 +450,21 @@ function AwsSide({ conn, setAws, can }: { conn: Connection; setAws: SetAws; can:
     roleSummary = (
       <>
         <span className="mono">HermesDiscoveryReadOnly</span> can read account {a.account}.
+        {find?.role && !find.role.current && (
+          <>
+            {" "}Its permissions are older than this version of Hermes.{" "}
+            <button type="button" className="linkish" disabled={!can.aws_role} onClick={() => void ensure()}>Update them</button>
+          </>
+        )}
       </>
     );
     roleBody = manage ? (
       <div className="manage">
-        <p>The role lives in the CloudFormation stack <span className="mono">hermes-discovery-role</span> in {a.region}. Its external ID is <span className="mono">{a.external_id}</span>.</p>
+        <p>
+          The IAM role <span className="mono">HermesDiscoveryReadOnly</span>
+          {find?.role?.stack ? <> (created by the CloudFormation stack <span className="mono">{find.role.stack}</span>)</> : null}. Its external ID is <span className="mono">{a.external_id}</span>.
+          {find?.role && !find.role.current && " Its permissions are older than this version of Hermes."}
+        </p>
         {!confirmRemove ? (
           <div className="row-actions">
             <button type="button" className="btn" disabled={!can.aws_role} onClick={() => void ensure()}>Update permissions</button>
@@ -475,7 +485,7 @@ function AwsSide({ conn, setAws, can }: { conn: Connection; setAws: SetAws; can:
     roleBody = (
       <>
         <p>
-          This account has the Hermes role from an earlier setup, made with an older template that hides its external ID, so Hermes cannot use it yet. Updating gives it a new external ID and the latest read-only permissions.
+          This account has the Hermes role, but its trust policy has no external ID, so Hermes will not use it as it is. Updating gives it one, trusts only your sign-in, and sets the latest read-only permissions.
         </p>
         <div className="row-actions">
           <button type="button" className="btn primary" disabled={!can.aws_role} onClick={() => void ensure()}>Update the role</button>
@@ -496,38 +506,23 @@ function AwsSide({ conn, setAws, can }: { conn: Connection; setAws: SetAws; can:
         <details>
           <summary>What this creates</summary>
           <dl className="kv">
-            <dt>Stack</dt><dd><span className="mono">hermes-discovery-role</span> in {a.region}</dd>
-            <dt>Role</dt><dd><span className="mono">HermesDiscoveryReadOnly</span>, read-only, sessions of one hour at most</dd>
+            <dt>Role</dt><dd>The IAM role <span className="mono">HermesDiscoveryReadOnly</span> with one inline read-only policy, sessions of one hour at most</dd>
             <dt>Who can use it</dt><dd><span className="mono">{a.identity}</span>, with an external ID Hermes generates</dd>
           </dl>
           <p className="muted">You can remove it from this page at any time.</p>
         </details>
-        <ManualRole conn={conn} setAws={setAws} onUse={() => setFind({ found: true, stack: { status: "CREATE_COMPLETE", role_arn: aRef.current.role_arn, external_id: aRef.current.external_id, trusted_principal: a.identity } })} />
+        <ManualRole conn={conn} setAws={setAws} onUse={() => setFind({ found: true, role: { role_arn: aRef.current.role_arn, external_id: aRef.current.external_id, trusted_principal: a.identity, current: true } })} />
       </>
     );
   } else if (rs === "other-principal") {
     roleBody = (
       <>
         <p>
-          This account already has the Hermes role, but it trusts <span className="mono">{shortArn(find?.stack?.trusted_principal ?? "")}</span>, not your sign-in.
+          This account already has the Hermes role, but it trusts <span className="mono">{shortArn(find?.role?.trusted_principal ?? "")}</span>, not your sign-in.
         </p>
         <div className="row-actions">
           <button type="button" className="btn primary" disabled={!can.aws_role} onClick={() => void ensure()}>Trust my sign-in instead</button>
         </div>
-      </>
-    );
-  } else if (rs === "busy") {
-    roleBody = (
-      <>
-        <p>CloudFormation is still changing the role ({find?.stack?.status.toLowerCase().replaceAll("_", " ")}).</p>
-        <button type="button" className="btn" onClick={lookForRole}>Look again</button>
-      </>
-    );
-  } else if (rs === "broken") {
-    roleBody = (
-      <>
-        <p>The role stack is in the state {find?.stack?.status}. {find?.stack?.reason}</p>
-        <button type="button" className="btn primary" disabled={!can.aws_role} onClick={() => void ensure()}>Repair the role</button>
       </>
     );
   }
@@ -572,7 +567,7 @@ function AwsSide({ conn, setAws, can }: { conn: Connection; setAws: SetAws; can:
       <Leg
         n={2}
         title="Read-only role"
-        state={!signedIn ? "locked" : roleDone ? "done" : rs === "error" || rs === "broken" || roleJobFailed ? "fail" : "current"}
+        state={!signedIn ? "locked" : roleDone ? "done" : rs === "error" || roleJobFailed ? "fail" : "current"}
         summary={roleSummary}
         action={roleDone && <button type="button" className="btn small" aria-expanded={manage} onClick={() => { setManage(!manage); setConfirmRemove(false); }}>{manage ? "Close" : "Manage"}</button>}
       >
@@ -598,7 +593,7 @@ function AwsSide({ conn, setAws, can }: { conn: Connection; setAws: SetAws; can:
   );
 }
 
-/** The sign-in may not manage the role stack: show the exact policy an administrator can attach. */
+/** The sign-in may not manage the role: show the exact policy an administrator can attach. */
 function SetupDenied({ account, onRetry }: { account: string; onRetry: () => void }) {
   const [policy, setPolicy] = useState<string | null>(null);
   useEffect(() => {
@@ -608,7 +603,7 @@ function SetupDenied({ account, onRetry }: { account: string; onRetry: () => voi
     <div className="callout fail" role="alert">
       <strong>Your sign-in is not allowed to manage the Hermes role in this account.</strong>
       <p>
-        An administrator can attach this policy to your sign-in (IAM, your user or role, Add permissions, Create inline policy, JSON). It only covers the stack <span className="mono">hermes-discovery-role</span> and the role <span className="mono">HermesDiscoveryReadOnly</span>. Or create the role yourself, below.
+        An administrator can attach this policy to your sign-in (IAM, your user or role, Add permissions, Create inline policy, JSON). It only covers the role <span className="mono">HermesDiscoveryReadOnly</span>. Or create the role yourself, below.
       </p>
       {policy && (
         <details>
@@ -707,7 +702,7 @@ function GcpSide({ conn, setGcp, can }: { conn: Connection; setGcp: SetGcp; can:
   }, [setGcp]);
 
   useEffect(() => {
-    void refresh().catch(() => setState({ gcloud: false, brew: false, signed_in: false }));
+    void refresh().catch(() => setState({ gcloud: false, installable: false, signed_in: false }));
   }, [refresh]);
 
   const runCheck = useCallback(async (project?: string) => {
@@ -759,14 +754,14 @@ function GcpSide({ conn, setGcp, can }: { conn: Connection; setGcp: SetGcp; can:
       <>
         <p>Hermes signs in to Google through the Google Cloud CLI, so it never sees your password. The CLI is not installed on this machine.</p>
         <div className="row-actions">
-          {state.brew ? (
+          {state.installable ? (
             <button type="button" className="btn primary" disabled={!can.gcp_install} onClick={() => void job.start("api/connect/gcp/install")}>Install the Google Cloud CLI</button>
           ) : (
             <a className="btn primary" href="https://cloud.google.com/sdk/docs/install" target="_blank" rel="noreferrer">Get the Google Cloud CLI</a>
           )}
           <button type="button" className="btn" onClick={() => void refresh()}>Check again</button>
         </div>
-        {state.brew && <p className="muted small">Runs <code>brew install --cask gcloud-cli</code>. It takes a few minutes.</p>}
+        {state.installable && <p className="muted small">Downloads Google's official archive (about 55 MB) from dl.google.com into <code>~/google-cloud-sdk</code>. Nothing else on your machine changes.</p>}
       </>
     );
   } else if (!signedIn) {

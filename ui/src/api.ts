@@ -114,25 +114,29 @@ export interface Identity {
   error?: { detail: string; fix?: string };
 }
 
-export interface RoleStack {
-  status: string;
-  role_arn?: string;
+/** The discovery role as it is in the AWS account. */
+export interface Role {
+  role_arn: string;
   external_id?: string;
   trusted_principal?: string;
-  reason?: string;
+  /** Its permissions match this version of Hermes. */
+  current: boolean;
+  /** The CloudFormation stack that created it, if any. */
+  stack?: string;
 }
 
 export interface RoleFind {
   found: boolean;
-  /** The sign-in may not look up or change the role stack. */
+  /** The sign-in may not read or change the role. */
   denied?: boolean;
-  stack?: RoleStack | null;
+  role?: Role | null;
   error?: string;
 }
 
 export interface GcpState {
   gcloud: boolean;
-  brew: boolean;
+  /** Google publishes an archive for this machine, so Hermes can install the CLI. */
+  installable: boolean;
   signed_in: boolean;
   account?: string;
   problem?: string;
