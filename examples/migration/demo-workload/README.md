@@ -28,3 +28,25 @@ aws cloudformation delete-stack --region eu-north-1 --stack-name hermes-demo-wor
 ```
 
 The console works too: CloudFormation, Create stack, Upload a template file.
+
+## What a real run produced (2026-11-28)
+
+On a real AWS account (eu-north-1) and a real Google Cloud project:
+
+1. The Hermes UI connected both sides. It reused the operator's `aws login` session, updated the
+   read-only role with direct IAM calls, installed the Google Cloud CLI from Google's archive, signed
+   in with Google, checked the project and turned on 8 APIs.
+2. Discovery through the role read 22 resources and 25 relationships, with no denied calls.
+3. Assessment: 13 compatible, 7 partial, 2 to re-architect (the DynamoDB table and the IAM role),
+   0 blockers, about 30 GB of data to move, and an indicative transfer cost of $1.50 to $5.11. The
+   migration plan has 115 steps in 8 phases; 75 need approval and 38 change the source.
+4. `hermes migrate generate` wrote a draft target spec: Cloud SQL for PostgreSQL 16, two buckets, and
+   Pub/Sub topics with a dead-letter subscription. The EC2 instance, its volume and the DynamoDB table
+   went to `UNSUPPORTED.md` with suggested services (Compute Engine through Migrate to Virtual
+   Machines, Persistent Disk, Firestore).
+5. `hermes state bootstrap` planned and, after approval by plan id, created the state bucket.
+   `hermes plan` then planned the target against the real project: 31 resources to create, policy
+   checks passed with one warning (a missing label on the private services address). It was not
+   applied.
+
+The workload stack was deleted afterwards.

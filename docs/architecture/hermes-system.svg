@@ -68,8 +68,8 @@
 <text x="740" y="370" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,serif" font-size="18" font-weight="700" fill="#14212b" text-anchor="start">AWS, the account you move from</text>
 <rect x="740" y="399" width="600" height="82" rx="10" fill="#ffffff" stroke="#cbd5dc" stroke-width="1.2"/>
 <text x="756" y="425" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="15" font-weight="650" fill="#14212b" text-anchor="start">Read-only role</text>
-<text x="756" y="446.0" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="400" fill="#566674" text-anchor="start">HermesDiscoveryReadOnly in one CloudFormation stack. Trusts only you, needs the</text>
-<text x="756" y="464.63" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="400" fill="#566674" text-anchor="start">external ID, one-hour sessions.</text>
+<text x="756" y="446.0" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="400" fill="#566674" text-anchor="start">HermesDiscoveryReadOnly, one IAM role created when you approve. Trusts only you,</text>
+<text x="756" y="464.63" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="400" fill="#566674" text-anchor="start">needs the external ID, one-hour sessions.</text>
 <rect x="740" y="499" width="600" height="82" rx="10" fill="#ffffff" stroke="#cbd5dc" stroke-width="1.2"/>
 <text x="756" y="525" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="15" font-weight="650" fill="#14212b" text-anchor="start">Account metadata</text>
 <text x="756" y="546.0" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="400" fill="#566674" text-anchor="start">EC2, VPC, ELB, RDS, S3, ECS, EKS, Lambda, SQS, SNS, DynamoDB and more. Never secret</text>
@@ -85,7 +85,7 @@
 <text x="756" y="863.63" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13.5" font-weight="400" fill="#566674" text-anchor="start">from the reviewed plan.</text>
 <line x1="560" y1="440" x2="731" y2="440" stroke="#0b7a75" stroke-width="2.4"/>
 <path d="M730,434 L740,440 L730,446 Z" fill="#0b7a75"/>
-<text x="650.0" y="431" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="600" fill="#0b7a75" text-anchor="middle">1 stack, approved</text>
+<text x="650.0" y="431" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="600" fill="#0b7a75" text-anchor="middle">1 IAM role, approved</text>
 <line x1="560" y1="540" x2="731" y2="540" stroke="#0b7a75" stroke-width="2.4"/>
 <path d="M730,534 L740,540 L730,546 Z" fill="#0b7a75"/>
 <text x="650.0" y="531" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="600" fill="#0b7a75" text-anchor="middle">read-only calls</text>
@@ -96,8 +96,8 @@
 <path d="M730,834 L740,840 L730,846 Z" fill="#8a5200"/>
 <text x="650.0" y="831" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="12" font-weight="600" fill="#8a5200" text-anchor="middle">apply, approved</text>
 <line x1="40" y1="953" x2="84" y2="953" stroke="#0b7a75" stroke-width="2.4"/>
-<text x="94" y="958" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#566674" text-anchor="start">Built and tested (AWS discovery on a real sandbox account; sign-in and setup against simulated clouds)</text>
+<text x="94" y="958" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#566674" text-anchor="start">Verified on real AWS and Google Cloud accounts: sign-in, read-only role, checks, discovery, assessment and plan</text>
 <line x1="40" y1="980" x2="84" y2="980" stroke="#8a5200" stroke-width="2.4" stroke-dasharray="7 6"/>
-<text x="94" y="985" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#566674" text-anchor="start">Deploy works from the CLI but has not run on a real Google Cloud project yet; deploying from the page is designed</text>
+<text x="94" y="985" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#566674" text-anchor="start">Deploy: planned against a real Google Cloud project (31 resources), not applied; deploying from the page is designed</text>
 <text x="1360" y="985" font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#0b7a75" text-anchor="end">github.com/nityam02/hermes-cloud-foundation</text>
 </svg>
