@@ -23,8 +23,14 @@ type DraftPlatform struct {
 	Kind       string     `json:"kind" yaml:"kind"`
 	Project    DProject   `json:"project" yaml:"project"`
 	Cloud      DCloud     `json:"cloud" yaml:"cloud"`
+	State      *DState    `json:"state,omitempty" yaml:"state,omitempty"`
 	Network    DNetwork   `json:"network" yaml:"network"`
 	Workloads  DWorkloads `json:"workloads" yaml:"workloads"`
+}
+
+// DState is the OpenTofu state backend of the target.
+type DState struct {
+	Bucket string `json:"bucket" yaml:"bucket"`
 }
 
 type DProject struct {

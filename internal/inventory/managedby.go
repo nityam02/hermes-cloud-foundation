@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // CloudFormationStackTag is the tag AWS adds to resources created by a CloudFormation stack.
@@ -133,4 +134,20 @@ func AnnotateFromTerraformState(inv *Inventory, files []string) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// ToolingArtifact reports a resource that exists only to run the migration or the cloud's own
+// tooling, not as part of the workload: Hermes's read-only discovery role, and the bucket the
+// CloudFormation console creates to stage uploaded templates. Assessments leave them out (and say so)
+// instead of planning to migrate them.
+func ToolingArtifact(r Resource) (reason string, ok bool) {
+	switch {
+	case r.Tags["hermes-managed-by"] == "hermes":
+		return "created by Hermes for discovery", true
+	case r.Type == "AWS::IAM::Role" && r.Name == "HermesDiscoveryReadOnly":
+		return "Hermes's own read-only discovery role", true
+	case r.Type == "AWS::S3::Bucket" && strings.HasPrefix(r.Name, "cf-templates-"):
+		return "the bucket the CloudFormation console creates to stage uploaded templates", true
+	}
+	return "", false
 }

@@ -28,6 +28,41 @@ type Assessment struct {
 	Unsupported  []UnsupportedItem  `json:"unsupported"`
 }
 
+// ExcludedResource is an inventory resource the assessment leaves out, with the reason.
+type ExcludedResource struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// withoutToolingArtifacts drops resources that only exist to run the migration or the cloud's own
+// tooling (see inventory.ToolingArtifact), and the relationships that touch them.
+func withoutToolingArtifacts(inv *inventory.Inventory) (*inventory.Inventory, []ExcludedResource) {
+	var excluded []ExcludedResource
+	keep := map[string]bool{}
+	out := *inv
+	out.Resources = nil
+	for _, r := range inv.Resources {
+		if why, ok := inventory.ToolingArtifact(r); ok {
+			excluded = append(excluded, ExcludedResource{ID: r.ID, Type: r.Type, Name: r.Name, Reason: why})
+			continue
+		}
+		keep[r.ID] = true
+		out.Resources = append(out.Resources, r)
+	}
+	if len(excluded) == 0 {
+		return inv, nil
+	}
+	out.Relationships = nil
+	for _, rel := range inv.Relationships {
+		if keep[rel.From] && keep[rel.To] {
+			out.Relationships = append(out.Relationships, rel)
+		}
+	}
+	return &out, excluded
+}
+
 // Endpoint names a side of the migration.
 type Endpoint struct {
 	Provider  string   `json:"provider"`
@@ -47,6 +82,8 @@ type AssessmentMetadata struct {
 	CatalogDigest      string   `json:"catalog_digest"`
 	PricingDigest      string   `json:"pricing_digest"`
 	Disclaimer         string   `json:"disclaimer"`
+	// Excluded lists resources left out because they are migration or cloud tooling, not workload.
+	Excluded []ExcludedResource `json:"excluded,omitempty"`
 }
 
 // AssessmentSummary aggregates the assessment.
@@ -158,6 +195,8 @@ func Assess(inv *inventory.Inventory, cat *Catalog, pricing *Pricing, o AssessOp
 	if o.Generator == "" {
 		o.Generator = "hermes"
 	}
+	digest := inv.Digest()
+	inv, excluded := withoutToolingArtifacts(inv)
 	g := graph.Build(inv)
 	waves := g.Waves()
 	waveOf := graph.WaveOf(waves)
@@ -167,7 +206,7 @@ func Assess(inv *inventory.Inventory, cat *Catalog, pricing *Pricing, o AssessOp
 		GeneratedAt: o.Now().UTC().Format(time.RFC3339), Generator: o.Generator,
 		Source:          Endpoint{Provider: inv.Metadata.Provider, AccountID: inv.Metadata.AccountID, Regions: inv.Metadata.Regions},
 		Target:          Endpoint{Provider: o.Target},
-		InventoryDigest: inv.Digest(), InventoryCollector: inv.Metadata.Collector,
+		InventoryDigest: digest, InventoryCollector: inv.Metadata.Collector, Excluded: excluded,
 		CatalogDigest: cat.Digest, PricingDigest: pricing.Digest,
 		Disclaimer: cat.Metadata.Disclaimer + " Cost figures are indicative ranges from pricing assumptions, not quotes. The draft spec requires human review.",
 	}

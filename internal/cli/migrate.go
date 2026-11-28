@@ -139,12 +139,13 @@ func newMigrateAssessCmd(app *App) *cobra.Command {
 }
 
 func newMigrateGenerateCmd(app *App) *cobra.Command {
-	var aPath, out, project string
+	var aPath, out, project, account, stateBucket string
 	cmd := &cobra.Command{
-		Use:     "generate",
-		Short:   "Write the DRAFT target Platform spec, MAPPING.md and UNSUPPORTED.md",
-		Example: `  hermes migrate generate --assessment assessment.json --env production --out target/`,
-		Args:    cobra.NoArgs,
+		Use:   "generate",
+		Short: "Write the DRAFT target Platform spec, MAPPING.md and UNSUPPORTED.md",
+		Example: `  hermes migrate generate --assessment assessment.json --env production --out target/ \
+    --account my-gcp-project --state-bucket my-tfstate`,
+		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if out == "" {
 				return Refused("--out <dir> is required")
@@ -153,7 +154,7 @@ func newMigrateGenerateCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := migration.Generate(a, out, project, app.Env)
+			res, err := migration.GenerateWith(a, out, migration.GenerateOptions{Project: project, Environment: app.Env, Account: account, StateBucket: stateBucket})
 			if err != nil {
 				return err
 			}
@@ -170,6 +171,8 @@ func newMigrateGenerateCmd(app *App) *cobra.Command {
 	f.StringVar(&aPath, "assessment", "assessment.json", "Assessment file")
 	f.StringVar(&out, "out", "", "output directory")
 	f.StringVar(&project, "project", "", "override the project name")
+	f.StringVar(&account, "account", "", "target project or account id (sets cloud.account)")
+	f.StringVar(&stateBucket, "state-bucket", "", "state bucket from `hermes state bootstrap` (sets state.bucket)")
 	return cmd
 }
 

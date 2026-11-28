@@ -136,6 +136,25 @@ const draftHeader = "# DRAFT — requires human review.\n" +
 
 // Generate writes <dir>/hermes.yaml, MAPPING.md and UNSUPPORTED.md from an assessment.
 func Generate(a *Assessment, dir, project, env string) (*GenerateResult, error) {
+	return GenerateWith(a, dir, GenerateOptions{Project: project, Environment: env})
+}
+
+// GenerateOptions fill in what the assessment cannot know, so the draft can be planned without edits.
+type GenerateOptions struct {
+	Project     string
+	Environment string
+	Account     string // target project or account id (cloud.account)
+	StateBucket string // state bucket created by `hermes state bootstrap` (state.bucket)
+}
+
+var (
+	accountRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{3,62}$`)
+	bucketRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
+)
+
+// GenerateWith writes the draft target spec, MAPPING.md and UNSUPPORTED.md.
+func GenerateWith(a *Assessment, dir string, o GenerateOptions) (*GenerateResult, error) {
+	project, env := o.Project, o.Environment
 	var spec DraftPlatform
 	raw, _ := json.Marshal(a.DraftSpec)
 	if err := json.Unmarshal(raw, &spec); err != nil || spec.Kind != "Platform" {
@@ -153,6 +172,18 @@ func Generate(a *Assessment, dir, project, env string) (*GenerateResult, error) 
 		}
 		spec.Project.Environment = env
 	}
+	if o.Account != "" {
+		if !accountRe.MatchString(o.Account) {
+			return nil, fmt.Errorf("generate: account %q must match %s", o.Account, accountRe)
+		}
+		spec.Cloud.Account = o.Account
+	}
+	if o.StateBucket != "" {
+		if !bucketRe.MatchString(o.StateBucket) {
+			return nil, fmt.Errorf("generate: state bucket %q must match %s", o.StateBucket, bucketRe)
+		}
+		spec.State = &DState{Bucket: o.StateBucket}
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("generate: %w", err)
 	}
@@ -161,7 +192,10 @@ func Generate(a *Assessment, dir, project, env string) (*GenerateResult, error) 
 	e := spec.Project.Environment
 	fmt.Fprintf(&buf, draftHeader, short(strings.TrimPrefix(a.Digest(), "sha256:")), spec.Cloud.Provider, specPath, specPath, e, specPath, e)
 	if spec.Cloud.Account == "" {
-		buf.WriteString("# cloud.account is empty: set the target project/account id before planning.\n")
+		buf.WriteString("# cloud.account is empty: set the target project/account id before planning (or pass --account).\n")
+	}
+	if spec.State == nil {
+		buf.WriteString("# state.bucket is not set: create one with `hermes state bootstrap` and set it (or pass --state-bucket).\n")
 	}
 	images := replaceSourceRegistryImages(&spec)
 	var reviews []string
