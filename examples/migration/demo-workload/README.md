@@ -94,4 +94,4 @@ MATCH
 What this run did not do: the EC2 instance was not moved (Hermes points to Migrate to Virtual
 Machines; it does not run it), the DynamoDB table was not moved (it needs re-architecture), and the
 database moved as a one-time dump and import, not by continuous replication with a short cutover
-(Database Migration Service, which the plan names for production). Both sides were deleted afterwards.
+(Database Migration Service, which the plan names for production). The Google Cloud side was deleted afterwards with `hermes destroy`, approved by plan id, and the AWS stack with the steps above.
