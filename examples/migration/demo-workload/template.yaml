@@ -16,6 +16,16 @@ Parameters:
   DbInstanceClass:
     Type: String
     Default: db.t3.micro
+  GoogleTransferSubjectId:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. The subjectId of your Google Cloud project's Storage Transfer service account
+      (googleServiceAccounts.get). When set, the stack creates a role that only that service account
+      can assume, to read the bucket without any access key.
+
+Conditions:
+  HasGoogleTransfer: !Not [!Equals [!Ref GoogleTransferSubjectId, ""]]
 
 Resources:
   WebSecurityGroup:
@@ -44,22 +54,73 @@ Resources:
         - { Key: Name, Value: hermes-demo-db }
         - { Key: hermes-demo, Value: workload }
 
+  # The app server's own role: read its database secret, write to its bucket. Nothing else.
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: orders-app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !GetAtt Database.MasterUserSecret.SecretArn
+              - Effect: Allow
+                Action: ["s3:PutObject"]
+                Resource: !Sub "${AssetsBucket.Arn}/*"
+      Tags:
+        - { Key: hermes-demo, Value: workload }
+
+  WebInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref WebRole]
+
   WebServer:
     Type: AWS::EC2::Instance
     Properties:
       ImageId: !Ref LatestAmiId
       InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref WebInstanceProfile
       SecurityGroupIds: [!GetAtt WebSecurityGroup.GroupId]
       MetadataOptions: { HttpTokens: required }
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
           Ebs: { VolumeSize: 8, VolumeType: gp3, Encrypted: true }
+      # At first boot the app seeds its own data: 50 customers and 500 orders in PostgreSQL, a plain SQL
+      # dump and a record of the row count and total in S3, and 20 invoice files.
       UserData:
-        Fn::Base64: |
+        Fn::Base64: !Sub |
           #!/bin/bash
-          dnf install -y nginx
+          exec > /var/log/hermes-demo-seed.log 2>&1
+          set -x
+          dnf install -y nginx postgresql15 jq
           echo '<h1>Orders service (Hermes demo)</h1>' > /usr/share/nginx/html/index.html
           systemctl enable --now nginx
+          export PGHOST=${Database.Endpoint.Address} PGUSER=orders PGDATABASE=orders PGSSLMODE=require
+          SECRET=$(aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id '${Database.MasterUserSecret.SecretArn}' --query SecretString --output text)
+          export PGPASSWORD=$(echo "$SECRET" | jq -r .password)
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE IF NOT EXISTS customers (id int PRIMARY KEY, name text NOT NULL, region text NOT NULL);
+          CREATE TABLE IF NOT EXISTS orders (id int PRIMARY KEY, customer_id int REFERENCES customers(id), status text NOT NULL, total_cents int NOT NULL, created_at timestamptz NOT NULL);
+          INSERT INTO customers SELECT g, 'Customer ' || g, (ARRAY['north','south','east','west'])[1 + g % 4] FROM generate_series(1, 50) g ON CONFLICT DO NOTHING;
+          INSERT INTO orders SELECT g, 1 + g % 50, (ARRAY['delivered','in_flight','scheduled'])[1 + g % 3], 1000 + (g * 37) % 9000, timestamptz '2026-11-01 08:00+00' + (g || ' minutes')::interval FROM generate_series(1, 500) g ON CONFLICT DO NOTHING;
+          SQL
+          psql -At -c "SELECT count(*) || ' orders, ' || sum(total_cents) || ' cents in total, ' || (SELECT count(*) FROM customers) || ' customers' FROM orders" > /tmp/source-check.txt
+          pg_dump --no-owner --no-privileges -f /tmp/orders.sql
+          aws s3 cp /tmp/orders.sql s3://${AssetsBucket}/db/orders.sql
+          aws s3 cp /tmp/source-check.txt s3://${AssetsBucket}/db/source-check.txt
+          for i in $(seq 1 20); do
+            echo "{\"invoice\": $i, \"order_id\": $i, \"amount_cents\": $((1000 + i * 37))}" > /tmp/invoice-$i.json
+            aws s3 cp /tmp/invoice-$i.json s3://${AssetsBucket}/invoices/invoice-$i.json
+          done
       Tags:
         - { Key: Name, Value: hermes-demo-web }
         - { Key: app, Value: orders }
@@ -72,7 +133,7 @@ Resources:
     Properties:
       DBInstanceIdentifier: hermes-demo-orders-db
       Engine: postgres
-      EngineVersion: "16"
+      EngineVersion: "15"
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: "20"
       StorageType: gp3
@@ -104,6 +165,34 @@ Resources:
       VersioningConfiguration: { Status: Enabled }
       Tags:
         - { Key: app, Value: orders }
+        - { Key: hermes-demo, Value: workload }
+
+  # Lets Google's Storage Transfer Service read the bucket by federation: no access key exists.
+  GoogleTransferRole:
+    Type: AWS::IAM::Role
+    Condition: HasGoogleTransfer
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: accounts.google.com }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "accounts.google.com:sub": !Ref GoogleTransferSubjectId
+      Policies:
+        - PolicyName: read-assets-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["s3:ListBucket", "s3:GetBucketLocation"]
+                Resource: !GetAtt AssetsBucket.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${AssetsBucket.Arn}/*"
+      Tags:
         - { Key: hermes-demo, Value: workload }
 
   OrdersDeadLetterQueue:
@@ -154,3 +243,6 @@ Outputs:
     Value: !GetAtt Database.Endpoint.Address
   AssetsBucketName:
     Value: !Ref AssetsBucket
+  GoogleTransferRoleArn:
+    Condition: HasGoogleTransfer
+    Value: !GetAtt GoogleTransferRole.Arn
